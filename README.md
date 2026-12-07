@@ -30,7 +30,7 @@ Custom sweep example: `./water_sim --name cv30 --scenario 2 --set Cv=30 --sweep 
 **Output format** (for plotting):
 - `<name>.csv`: one row per time step, columns `run,parameter,value,t,x,y,z`.
   Load with `pd.read_csv(...)` and group by `run` to get each trajectory.
-  `parameter`/`value` say which swept value a run used (`none` for random-start runs).
+  `parameter`/`value` say which swept value a run used (`none` for the many-starting-point runs of Figs. 1-2, which start on an evenly spaced 5x5x5 grid by default).
 - `<name>.json`: the same data plus metadata (`description`, `type`, `duration`, `samples`,
   `baseParameters`, and per run `parameters`, `initialState`, `finalState`, `history`).
 

@@ -280,16 +280,34 @@ public:
 
     SimulationResult run() const { return runFrom(initialState); }
 
-    // `count` runs from uniformly random initial states (as in the paper's Figs. 1-2).
+    // `count` runs from initial states spread evenly over [0,1]^3 (as in the paper's
+    // Figs. 1-2, which use 125 = 5^3 runs). The largest k with k^3 <= count gives a
+    // k x k x k grid at cell centres (i + 0.5) / k, e.g. 0.1, 0.3, ..., 0.9 for k = 5;
+    // this keeps starts off the cube's faces, where a strategy can never change.
+    // Any runs beyond k^3 start from uniformly random states.
     std::vector<SimulationResult> runMultiple(int count, unsigned seed = 5110) const {
+        std::vector<SimulationResult> results;
+        for (const auto& s : initialStates(count, seed)) results.push_back(runFrom(s));
+        return results;
+    }
+
+    static std::vector<GameState> initialStates(int count, unsigned seed) {
+        int k = 0;
+        while ((k + 1) * (k + 1) * (k + 1) <= count) ++k;
+
+        std::vector<GameState> states;
+        for (int i = 0; i < k; ++i)
+            for (int j = 0; j < k; ++j)
+                for (int l = 0; l < k; ++l)
+                    states.emplace_back(0, (i + 0.5) / k, (j + 0.5) / k, (l + 0.5) / k);
+
         std::mt19937 rng(seed);
         std::uniform_real_distribution<double> U(0.0, 1.0);
-        std::vector<SimulationResult> results;
-        for (int i = 0; i < count; ++i) {
+        while (static_cast<int>(states.size()) < count) {
             double x = U(rng), y = U(rng), z = U(rng);
-            results.push_back(runFrom(GameState(0, x, y, z)));
+            states.emplace_back(0, x, y, z);
         }
-        return results;
+        return states;
     }
 
 private:
@@ -338,7 +356,8 @@ private:
 // ---------------------------------------------------------------------------
 // Experiment
 //
-// runBaseline():       numberOfRuns simulations from random initial states.
+// runBaseline():       numberOfRuns simulations from evenly spaced initial states
+//                      (random for any runs beyond the largest cube <= numberOfRuns).
 // runParameterSweep(): one simulation per value of parameterName, from the
 //                      paper's common initial state (0.5, 0.5, 0.5).
 // ---------------------------------------------------------------------------
@@ -455,8 +474,10 @@ Options:
   --duration T        simulated time for Figs. 3-5 / sweeps    (default: 0.15)
   --baseline-duration T  simulated time for Figs. 1-2          (default: 1.0)
   --samples N         recorded states per run                  (default: 50)
-  --runs N            random runs for Figs. 1-2 / baseline     (default: 50)
-  --seed S            random seed for initial states           (default: 5110)
+  --runs N            runs for Figs. 1-2 / baseline            (default: 125)
+                      starts form an evenly spaced k x k x k grid (k^3 <= N);
+                      any leftover runs start at random points
+  --seed S            random seed for leftover starts          (default: 5110)
 
 Custom experiment (instead of the paper figures):
   --name NAME         output file name                         (default: custom)
@@ -465,7 +486,7 @@ Custom experiment (instead of the paper figures):
   --sweep P           parameter to sweep (Rm Cm Dm B Rs Cs Ds E Dv Cv)
   --values a,b,c      values for the sweep
   --init x,y,z        initial state for sweeps                 (default: 0.5,0.5,0.5)
-  --baseline          run random-start baseline instead of a sweep
+  --baseline          run the many-starting-points baseline instead of a sweep
 )";
 }
 
@@ -480,7 +501,7 @@ static std::vector<double> parseList(const std::string& s) {
 int main(int argc, char** argv) {
     fs::path outDir = "output";
     double duration = 0.15, baselineDuration = 1.0;
-    int samples = 50, runs = 50;
+    int samples = 50, runs = 125;
     unsigned seed = 5110;
     std::string name = "custom", sweepParam;
     std::vector<double> values;
@@ -527,9 +548,9 @@ int main(int argc, char** argv) {
         const auto S2 = ModelParameters::localScenario2();
 
         if (!custom) {
-            experiments.emplace_back("fig1", "Scenario 1, random initial states -> (0,1,1)",
+            experiments.emplace_back("fig1", "Scenario 1, evenly spaced initial states -> (0,1,1)",
                                      S1, "", std::vector<double>{}, runs, baselineDuration, samples);
-            experiments.emplace_back("fig2", "Scenario 2, random initial states -> (1,1,1)",
+            experiments.emplace_back("fig2", "Scenario 2, evenly spaced initial states -> (1,1,1)",
                                      S2, "", std::vector<double>{}, runs, baselineDuration, samples);
             experiments.emplace_back("fig3", "Impact of strict supervision cost Cm",
                                      S1, "Cm", std::vector<double>{40, 60, 90, -40, -20}, 1, duration, samples);
