@@ -12,8 +12,7 @@ https://dl.acm.org/doi/10.1145/3786484.3786502
 - Package the results in a standardized format for displaying
 - Display the results (Jacob)
 2. Experiment with the parameters
-  Maybe we'll start by each picking one thing to explore?
-- 
+- Jacob: What if we try to introduce the idea of natural disasters? They could happen at random or controlled intervals based on our study angle. Could they be used to anticipate outcomes? What if governments have a plan to rebalance things after the disaster happens?
 - 
 - 
 3. Stretch goal: making a replayable environment
