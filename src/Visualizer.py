@@ -90,7 +90,7 @@ def set_normal_view():
         # Set the initial view without rotation
         elev = azim = roll = 0
         azim = -130
-        elev = 10
+        elev = 30
         # Update the axis view and title
         ax.view_init(elev, azim, roll)
 
@@ -104,7 +104,7 @@ def animate(angle):
     elev = azim = roll = 0
 
     azim = angle_norm
-    elev = 10
+    elev = 30
 
     # Update the axis view and title
     ax.view_init(elev, azim, roll)
@@ -116,7 +116,7 @@ def plot_trajectory(simulation_results, rotate=True):
     y = simulation_results[1]
     z = simulation_results[2]
     color = (random.random(), random.random(), random.random())
-    ax.plot(x, y, z, zdir='y', c=color, label='custom curve in (x, z)')
+    ax.plot(x, y, z, c=color, label='custom curve in (x, z)')
 
 
 def plot_points(points, rotate=True, parameter_name="Parameter Name"):
@@ -160,8 +160,8 @@ def plot_multiple_runs(list_of_runs, rotate=True):
 
 
 if __name__ == "__main__":
-    csv_file = 'output/fig3.csv' 
-    data_from_csv = from_csv(csv_file, rotate=True)
+    csv_file = 'output/fig1.csv' 
+    data_from_csv = from_csv(csv_file, rotate=False)
 
-    json_file = 'output/fig3.json'
+    json_file = 'output/fig1.json'
     data_from_json = from_json(json_file, rotate=True)
