@@ -19,6 +19,7 @@
 #include <iostream>
 #include <map>
 #include <random>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -100,6 +101,53 @@ private:
         if (name == "Dv") return &Dv;
         if (name == "Cv") return &Cv;
         throw std::invalid_argument("Unknown parameter: " + name);
+    }
+};
+
+struct FloodEvent {
+    double start = 0;
+    double duration = 0;
+    double intensity = 1;
+};
+
+struct FloodDeltas {
+    double Cm = 10;
+    double Dm = 60;
+    double Cs = 110;
+    double Cv = 40;
+    double recoveryB = 20;
+
+    void set(const std::string& name, double value) {
+        if (name == "Cm") Cm = value;
+        else if (name == "Dm") Dm = value;
+        else if (name == "Cs") Cs = value;
+        else if (name == "Cv") Cv = value;
+        else if (name == "B") recoveryB = value;
+        else throw std::invalid_argument(
+            "Flood delta must be one of Cm, Dm, Cs, Cv, or B: " + name);
+    }
+
+    std::string toJSON() const {
+        return "{\"Cm\": " + num(Cm) + ", \"Dm\": " + num(Dm) +
+               ", \"Cs\": " + num(Cs) + ", \"Cv\": " + num(Cv) +
+               ", \"recoveryB\": " + num(recoveryB) + "}";
+    }
+};
+
+struct FloodConfiguration {
+    FloodEvent event;
+    FloodDeltas deltas;
+    double recoveryDuration = 0.1;
+
+    std::string toJSON() const {
+        const double eventEnd = event.start + event.duration;
+        return "{\"type\": \"flood\", \"start\": " + num(event.start) +
+               ", \"duration\": " + num(event.duration) +
+               ", \"eventEnd\": " + num(eventEnd) +
+               ", \"intensity\": " + num(event.intensity) +
+               ", \"recoveryDuration\": " + num(recoveryDuration) +
+               ", \"recoveryEnd\": " + num(eventEnd + recoveryDuration) +
+               ", \"deltas\": " + deltas.toJSON() + "}";
     }
 };
 
@@ -274,9 +322,10 @@ public:
     double maxStep;     // largest internal RK4 step
 
     Simulation(const EvolutionaryGame& g, double duration_, GameState init,
-               int samples_ = 50, double maxStep_ = 1e-4)
+               int samples_ = 50, double maxStep_ = 1e-4,
+               std::optional<FloodConfiguration> flood_ = std::nullopt)
         : duration(duration_), initialState(init), samples(std::max(2, samples_)),
-          maxStep(maxStep_), game(g) {}
+          maxStep(maxStep_), game(g), flood(std::move(flood_)) {}
 
     SimulationResult run() const { return runFrom(initialState); }
 
@@ -289,6 +338,32 @@ public:
         std::vector<SimulationResult> results;
         for (const auto& s : initialStates(count, seed)) results.push_back(runFrom(s));
         return results;
+    }
+
+    ModelParameters parametersAt(double t) const {
+        ModelParameters p = game.getParameters();
+        if (!flood || flood->event.intensity == 0 || t < flood->event.start) return p;
+
+        const double eventEnd = flood->event.start + flood->event.duration;
+        const double recoveryEnd = eventEnd + flood->recoveryDuration;
+        double shockScale = 1.0;
+        double recoveryProgress = 0.0;
+
+        if (t > eventEnd && t < recoveryEnd) {
+            recoveryProgress = (t - eventEnd) / flood->recoveryDuration;
+            shockScale = 1.0 - recoveryProgress;
+        } else if (t >= recoveryEnd) {
+            shockScale = 0.0;
+            recoveryProgress = 1.0;
+        }
+
+        const double intensity = flood->event.intensity;
+        p.Cm += flood->deltas.Cm * intensity * shockScale;
+        p.Dm += flood->deltas.Dm * intensity;
+        p.Cs += flood->deltas.Cs * intensity * shockScale;
+        p.Cv += flood->deltas.Cv * intensity * shockScale;
+        p.B += flood->deltas.recoveryB * intensity * recoveryProgress;
+        return p;
     }
 
     static std::vector<GameState> initialStates(int count, unsigned seed) {
@@ -312,15 +387,39 @@ public:
 
 private:
     EvolutionaryGame game;
+    std::optional<FloodConfiguration> flood;
 
-    GameState step(const GameState& s, double h) const {
+    double nextBoundaryAfter(double t) const {
+        if (!flood || flood->event.intensity == 0) return duration;
+
+        const double eventEnd = flood->event.start + flood->event.duration;
+        const double recoveryEnd = eventEnd + flood->recoveryDuration;
+        for (double boundary : {flood->event.start, eventEnd, recoveryEnd})
+            if (boundary > t && boundary < duration) return boundary;
+        return duration;
+    }
+
+    bool endsAtEventStart(double t) const {
+        return flood && flood->event.intensity > 0 &&
+            std::fabs(t - flood->event.start) <=
+            1e-12 * std::max(1.0, std::fabs(t));
+    }
+
+    std::array<double, 3> derivativesAt(const GameState& s) const {
+        if (!flood || flood->event.intensity == 0) return game.calculateDerivatives(s);
+        return EvolutionaryGame(parametersAt(s.t)).calculateDerivatives(s);
+    }
+
+    GameState step(const GameState& s, double h, bool endBeforeEventStart) const {
         auto add = [](const GameState& a, const std::array<double, 3>& d, double k) {
             return GameState(a.t + k, a.x + k * d[0], a.y + k * d[1], a.z + k * d[2]);
         };
-        auto k1 = game.calculateDerivatives(s);
-        auto k2 = game.calculateDerivatives(add(s, k1, h / 2));
-        auto k3 = game.calculateDerivatives(add(s, k2, h / 2));
-        auto k4 = game.calculateDerivatives(add(s, k3, h));
+        auto k1 = derivativesAt(s);
+        auto k2 = derivativesAt(add(s, k1, h / 2));
+        auto k3 = derivativesAt(add(s, k2, h / 2));
+        GameState k4State = add(s, k3, h);
+        if (endBeforeEventStart) k4State.t = std::nextafter(k4State.t, s.t);
+        auto k4 = derivativesAt(k4State);
         GameState n = s;
         n.t += h;
         n.x += h / 6 * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]);
@@ -341,11 +440,24 @@ private:
         r.history.push_back(s);
 
         const double interval = duration / (samples - 1);
-        const int substeps = std::max(1, static_cast<int>(std::ceil(interval / maxStep)));
-        const double h = interval / substeps;
         for (int i = 1; i < samples; ++i) {
-            for (int k = 0; k < substeps; ++k) s = step(s, h);
-            s.t = i * interval;  // avoid accumulated floating-point drift in t
+            const double target = i * interval;
+            if (!flood || flood->event.intensity == 0) {
+                const int substeps = std::max(1, static_cast<int>(std::ceil(interval / maxStep)));
+                const double h = interval / substeps;
+                for (int k = 0; k < substeps; ++k) s = step(s, h, false);
+            } else {
+                while (s.t < target) {
+                    double h = std::min(maxStep, target - s.t);
+                    const double boundary = nextBoundaryAfter(s.t);
+                    if (boundary < s.t + h) h = boundary - s.t;
+                    const bool eventStartBoundary = endsAtEventStart(s.t + h);
+                    s = step(s, h, eventStartBoundary);
+                    if (std::fabs(s.t - boundary) <= 1e-12 * std::max(1.0, std::fabs(boundary)))
+                        s.t = boundary;
+                }
+            }
+            s.t = target;  // avoid accumulated floating-point drift in t
             r.history.push_back(s);
         }
         r.finalState = s;
@@ -373,6 +485,9 @@ public:
     int samples;
     GameState sweepInitialState{0, 0.5, 0.5, 0.5};
     unsigned seed = 5110;
+    std::optional<FloodConfiguration> flood;
+    std::vector<double> eventIntensityValues;
+    bool singleRun = false;
 
     Experiment(std::string name_, std::string description_, ModelParameters base,
                std::string paramName, std::vector<double> values, int runs,
@@ -382,7 +497,8 @@ public:
           numberOfRuns(runs), duration(duration_), samples(samples_) {}
 
     std::vector<SimulationResult> runBaseline() const {
-        Simulation sim(EvolutionaryGame(baseParameters), duration, sweepInitialState, samples);
+        Simulation sim(EvolutionaryGame(baseParameters), duration, sweepInitialState, samples,
+                       1e-4, flood);
         return sim.runMultiple(numberOfRuns, seed);
     }
 
@@ -397,28 +513,64 @@ public:
         return results;
     }
 
-    // Runs the sweep if a parameter is given, otherwise the baseline.
+    std::vector<SimulationResult> runEventIntensitySweep() const {
+        std::vector<SimulationResult> results;
+        for (double intensity : eventIntensityValues) {
+            FloodConfiguration config = *flood;
+            config.event.intensity = intensity;
+            Simulation sim(EvolutionaryGame(baseParameters), duration, sweepInitialState,
+                           samples, 1e-4, config);
+            results.push_back(sim.run());
+        }
+        return results;
+    }
+
+    // Runs an event-intensity sweep, parameter sweep, single event, or baseline.
     std::vector<SimulationResult> run() const {
-        return parameterName.empty() ? runBaseline() : runParameterSweep();
+        if (!eventIntensityValues.empty()) return runEventIntensitySweep();
+        if (!parameterName.empty()) return runParameterSweep();
+        if (singleRun) {
+            Simulation sim(EvolutionaryGame(baseParameters), duration, sweepInitialState,
+                           samples, 1e-4, flood);
+            return {sim.run()};
+        }
+        return runBaseline();
     }
 
     // Writes <dir>/<name>.json and <dir>/<name>.csv.
     void exportResults(const std::vector<SimulationResult>& results, const fs::path& dir) const {
         fs::create_directories(dir);
-        const bool sweep = !parameterName.empty();
+        const bool eventSweep = !eventIntensityValues.empty();
+        const bool parameterSweep = !parameterName.empty();
+        const bool sweep = eventSweep || parameterSweep;
+        const std::string outputParameterName = eventSweep ? "floodIntensity" : parameterName;
 
         std::ofstream js(dir / (name + ".json"));
         js << "{\n  \"experiment\": \"" << name << "\",\n"
            << "  \"description\": \"" << description << "\",\n"
-           << "  \"type\": \"" << (sweep ? "parameterSweep" : "baseline") << "\",\n"
-           << "  \"parameterName\": " << (sweep ? "\"" + parameterName + "\"" : "null") << ",\n"
+           << "  \"type\": \"" << (eventSweep ? "eventIntensitySweep" :
+                                    parameterSweep ? "parameterSweep" :
+                                    flood ? "disaster" : "baseline") << "\",\n"
+           << "  \"parameterName\": " << (sweep ? "\"" + outputParameterName + "\"" : "null") << ",\n"
            << "  \"duration\": " << num(duration) << ",\n"
            << "  \"samples\": " << samples << ",\n"
-           << "  \"baseParameters\": " << baseParameters.toJSON() << ",\n"
-           << "  \"runs\": [\n";
+           << "  \"baseParameters\": " << baseParameters.toJSON();
+        if (flood) {
+            js << ",\n  \"eventProfile\": {\"type\": \"flood\", \"deltas\": "
+               << flood->deltas.toJSON() << ", \"recoveryDuration\": "
+               << num(flood->recoveryDuration) << "},\n  \"seed\": " << seed;
+        }
+        js << ",\n  \"runs\": [\n";
         for (size_t i = 0; i < results.size(); ++i) {
             js << "    {\"run\": " << i;
-            if (sweep) js << ", \"parameterValue\": " << num(parameterValues[i]);
+            if (sweep)
+                js << ", \"parameterValue\": "
+                   << num(eventSweep ? eventIntensityValues[i] : parameterValues[i]);
+            if (flood) {
+                FloodConfiguration config = *flood;
+                if (eventSweep) config.event.intensity = eventIntensityValues[i];
+                js << ", \"event\": " << config.toJSON();
+            }
             js << ", \"result\": " << results[i].toJSON() << "}"
                << (i + 1 < results.size() ? ",\n" : "\n");
         }
@@ -429,7 +581,9 @@ public:
         cs << "run,parameter,value,t,x,y,z\n";
         for (size_t i = 0; i < results.size(); ++i) {
             const std::string prefix = std::to_string(i) + "," +
-                (sweep ? parameterName + "," + num(parameterValues[i]) : std::string("none,")) + ",";
+                (sweep ? outputParameterName + "," +
+                    num(eventSweep ? eventIntensityValues[i] : parameterValues[i]) :
+                    std::string("none,")) + ",";
             std::istringstream rows(results[i].toCSV());
             std::string line;
             std::getline(rows, line);  // skip per-result header
@@ -462,6 +616,43 @@ static bool selfCheck() {
                       << ", got " << got[i] << "\n";
             return false;
         }
+
+    FloodConfiguration flood;
+    flood.event = FloodEvent{0.2, 0.1, 1.0};
+    flood.recoveryDuration = 0.2;
+    Simulation floodSimulation(EvolutionaryGame(ModelParameters::localScenario1()),
+                               0.6, GameState(0, 0.5, 0.5, 0.5), 10, 1e-4, flood);
+    const ModelParameters before = floodSimulation.parametersAt(0.19);
+    const ModelParameters active = floodSimulation.parametersAt(0.25);
+    const ModelParameters halfway = floodSimulation.parametersAt(0.4);
+    const ModelParameters recovered = floodSimulation.parametersAt(0.51);
+    const double floodExpected[] = {
+        40, 70, 60, 20, 50,
+        50, 130, 170, 60, 50,
+        45, 130, 115, 40, 60,
+        40, 130, 60, 20, 70
+    };
+    const double floodGot[] = {
+        before.Cm, before.Dm, before.Cs, before.Cv, before.B,
+        active.Cm, active.Dm, active.Cs, active.Cv, active.B,
+        halfway.Cm, halfway.Dm, halfway.Cs, halfway.Cv, halfway.B,
+        recovered.Cm, recovered.Dm, recovered.Cs, recovered.Cv, recovered.B
+    };
+    for (size_t i = 0; i < sizeof(floodExpected) / sizeof(floodExpected[0]); ++i)
+        if (std::fabs(floodExpected[i] - floodGot[i]) > 1e-9) {
+            std::cerr << "Flood profile self-check failed at value " << i
+                      << ": expected " << floodExpected[i] << ", got " << floodGot[i] << "\n";
+            return false;
+        }
+
+    GameState floodState(0.25, 0.5, 0.5, 0.5);
+    auto floodDerivatives = EvolutionaryGame(active).calculateDerivatives(floodState);
+    if (!(floodDerivatives[0] > F[0] &&
+          floodDerivatives[1] < F[1] &&
+          floodDerivatives[2] < F[2])) {
+        std::cerr << "Flood profile self-check failed: expected x growth to rise and y/z growth to fall\n";
+        return false;
+    }
     return true;
 }
 
@@ -493,6 +684,21 @@ Custom experiment (instead of the paper figures):
   --values a,b,c      values for the sweep
   --init x,y,z        initial state for sweeps                 (default: 0.5,0.5,0.5)
   --baseline          run the many-starting-points baseline instead of a sweep
+
+Scheduled flood experiment (one event; overlapping events are not supported):
+  --event flood@T:DURATION[:INTENSITY]
+                      event start/duration in simulation-time units;
+                      intensity is >= 0 (default: 1; values above 1 scale
+                      payoff deltas above the reference level)
+  --recovery-duration T
+                      duration of gradual recovery                 (default: 0.1)
+  --flood-delta P=V   override a provisional flood payoff delta (repeatable)
+                      P is Cm, Dm, Cs, Cv, or B (recovery bonus)
+  --event-intensity-values a,b,c
+                      repeat the same event at each finite, non-negative intensity
+
+The initial flood deltas at intensity 1 are Cm=10, Dm=60, Cs=110, Cv=40,
+and recovery B=20. They are exploratory starting values, not calibrated data.
 )";
 }
 
@@ -504,6 +710,52 @@ static std::vector<double> parseList(const std::string& s) {
     return out;
 }
 
+static double parseFiniteDouble(const std::string& s, const std::string& option) {
+    size_t parsed = 0;
+    const double value = std::stod(s, &parsed);
+    if (parsed != s.size() || !std::isfinite(value))
+        throw std::invalid_argument("Invalid number for " + option + ": " + s);
+    return value;
+}
+
+static FloodEvent parseFloodEvent(const std::string& spec) {
+    const auto at = spec.find('@');
+    if (at == std::string::npos || spec.substr(0, at) != "flood")
+        throw std::invalid_argument("--event must use flood@TIME:DURATION[:INTENSITY]");
+
+    std::vector<std::string> fields;
+    std::stringstream ss(spec.substr(at + 1));
+    std::string item;
+    while (std::getline(ss, item, ':')) fields.push_back(item);
+    if (fields.size() < 2 || fields.size() > 3)
+        throw std::invalid_argument("--event must use flood@TIME:DURATION[:INTENSITY]");
+
+    FloodEvent event;
+    event.start = parseFiniteDouble(fields[0], "--event");
+    event.duration = parseFiniteDouble(fields[1], "--event");
+    if (fields.size() == 3) event.intensity = parseFiniteDouble(fields[2], "--event");
+    return event;
+}
+
+static void validateFloodConfiguration(const FloodConfiguration& config, double duration) {
+    const FloodEvent& event = config.event;
+    if (event.start < 0 || event.duration <= 0 ||
+        !std::isfinite(event.start + event.duration) ||
+        event.start + event.duration > duration)
+        throw std::invalid_argument(
+            "Flood start and duration must place the complete event within --duration");
+    if (!std::isfinite(event.intensity) || event.intensity < 0)
+        throw std::invalid_argument("Flood intensity must be finite and non-negative");
+    if (config.recoveryDuration <= 0 || !std::isfinite(config.recoveryDuration))
+        throw std::invalid_argument("--recovery-duration must be finite and greater than 0");
+    if (!std::isfinite(event.start + event.duration + config.recoveryDuration))
+        throw std::invalid_argument("Flood recovery end time must be finite");
+    for (double delta : {config.deltas.Cm, config.deltas.Dm, config.deltas.Cs,
+                         config.deltas.Cv, config.deltas.recoveryB})
+        if (delta < 0 || !std::isfinite(delta))
+            throw std::invalid_argument("Flood payoff deltas must be finite and non-negative");
+}
+
 int main(int argc, char** argv) {
     fs::path outDir = "output";
     double duration = 0.15, baselineDuration = 1.0;
@@ -513,8 +765,15 @@ int main(int argc, char** argv) {
     std::vector<double> values;
     std::vector<std::pair<std::string, double>> overrides;
     std::vector<double> init = {0.5, 0.5, 0.5};
+    std::vector<double> eventIntensityValues;
     int scenario = 2;
     bool custom = false, baseline = false;
+    bool recoveryDurationProvided = false;
+    bool floodDeltaProvided = false;
+    bool eventIntensityValuesProvided = false;
+    std::optional<FloodEvent> floodEvent;
+    FloodDeltas floodDeltas;
+    double recoveryDuration = 0.1;
 
     try {
         for (int i = 1; i < argc; ++i) {
@@ -536,6 +795,31 @@ int main(int argc, char** argv) {
             else if (a == "--values") { values = parseList(next()); custom = true; }
             else if (a == "--init") { init = parseList(next()); custom = true; }
             else if (a == "--baseline") { baseline = true; custom = true; }
+            else if (a == "--event") {
+                if (floodEvent) throw std::invalid_argument("Only one scheduled event is supported");
+                floodEvent = parseFloodEvent(next());
+                custom = true;
+            }
+            else if (a == "--recovery-duration") {
+                recoveryDuration = parseFiniteDouble(next(), a);
+                recoveryDurationProvided = true;
+                custom = true;
+            }
+            else if (a == "--event-intensity-values") {
+                eventIntensityValues = parseList(next());
+                eventIntensityValuesProvided = true;
+                custom = true;
+            }
+            else if (a == "--flood-delta") {
+                std::string kv = next();
+                const auto eq = kv.find('=');
+                if (eq == std::string::npos)
+                    throw std::invalid_argument("--flood-delta expects P=V");
+                floodDeltas.set(kv.substr(0, eq),
+                                parseFiniteDouble(kv.substr(eq + 1), a));
+                floodDeltaProvided = true;
+                custom = true;
+            }
             else if (a == "--set") {
                 std::string kv = next();
                 auto eq = kv.find('=');
@@ -546,6 +830,21 @@ int main(int argc, char** argv) {
             else throw std::invalid_argument("Unknown option: " + a);
         }
         if (init.size() != 3) throw std::invalid_argument("--init expects x,y,z");
+        if (scenario != 1 && scenario != 2)
+            throw std::invalid_argument("--scenario must be 1 or 2");
+        if (samples < 2 || runs < 1 || !std::isfinite(duration) ||
+            !std::isfinite(baselineDuration) || duration <= 0 || baselineDuration <= 0)
+            throw std::invalid_argument("Durations must be positive, samples at least 2, and runs at least 1");
+        if (!floodEvent && (!eventIntensityValues.empty() || recoveryDurationProvided || floodDeltaProvided))
+            throw std::invalid_argument("Flood options require --event");
+        if (eventIntensityValuesProvided && eventIntensityValues.empty())
+            throw std::invalid_argument("--event-intensity-values requires at least one value");
+        if (!eventIntensityValues.empty() && (baseline || !sweepParam.empty()))
+            throw std::invalid_argument("--event-intensity-values cannot be combined with --baseline or --sweep");
+        for (double intensity : eventIntensityValues)
+            if (!std::isfinite(intensity) || intensity < 0)
+                throw std::invalid_argument(
+                    "Event intensity values must be finite and non-negative");
 
         if (!selfCheck()) return 1;
 
@@ -567,15 +866,31 @@ int main(int argc, char** argv) {
         } else {
             ModelParameters base = (scenario == 1) ? S1 : S2;
             for (const auto& [k, v] : overrides) base.setParameter(k, v);
-            if (!baseline) {
+            if (!baseline && !floodEvent) {
                 if (sweepParam.empty() || values.empty())
                     throw std::invalid_argument("Custom sweep needs --sweep and --values (or use --baseline)");
                 base.getParameter(sweepParam);  // validates the name
+            }
+            if (floodEvent && !sweepParam.empty())
+                throw std::invalid_argument("--event cannot be combined with --sweep");
+            if (floodEvent && !values.empty())
+                throw std::invalid_argument("--values cannot be combined with --event");
+            if (!floodEvent && !eventIntensityValues.empty())
+                throw std::invalid_argument("--event-intensity-values requires --event");
+
+            std::optional<FloodConfiguration> flood;
+            if (floodEvent) {
+                flood = FloodConfiguration{*floodEvent, floodDeltas, recoveryDuration};
+                validateFloodConfiguration(*flood, baseline ? baselineDuration : duration);
             }
             experiments.emplace_back(name, "Custom experiment", base,
                                      baseline ? "" : sweepParam, baseline ? std::vector<double>{} : values,
                                      runs, baseline ? baselineDuration : duration, samples);
             experiments.back().sweepInitialState = GameState(0, init[0], init[1], init[2]);
+            experiments.back().flood = flood;
+            experiments.back().eventIntensityValues = eventIntensityValues;
+            experiments.back().singleRun = floodEvent.has_value() && !baseline &&
+                sweepParam.empty() && eventIntensityValues.empty();
         }
 
         for (auto& e : experiments) {
@@ -585,10 +900,20 @@ int main(int argc, char** argv) {
             std::cout << e.name << ": " << results.size() << " run(s) -> "
                       << (outDir / (e.name + ".json")).string() << ", "
                       << (outDir / (e.name + ".csv")).string() << "\n";
-            for (size_t i = 0; i < results.size() && !e.parameterName.empty(); ++i) {
+            const bool intensitySweep = !e.eventIntensityValues.empty();
+            for (size_t i = 0; i < results.size() &&
+                 (!e.parameterName.empty() || intensitySweep); ++i) {
                 const auto& f = results[i].finalState;
-                std::cout << "    " << e.parameterName << "=" << num(e.parameterValues[i])
+                const std::string parameterName = intensitySweep ? "floodIntensity" : e.parameterName;
+                const double parameterValue = intensitySweep
+                    ? e.eventIntensityValues[i] : e.parameterValues[i];
+                std::cout << "    " << parameterName << "=" << num(parameterValue)
                           << "  final (x,y,z) = (" << std::fixed << std::setprecision(3)
+                          << f.x << ", " << f.y << ", " << f.z << ")\n" << std::defaultfloat;
+            }
+            if (e.flood && e.singleRun) {
+                const auto& f = results.front().finalState;
+                std::cout << "    final (x,y,z) = (" << std::fixed << std::setprecision(3)
                           << f.x << ", " << f.y << ", " << f.z << ")\n" << std::defaultfloat;
             }
         }

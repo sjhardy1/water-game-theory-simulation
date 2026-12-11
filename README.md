@@ -13,8 +13,7 @@ https://dl.acm.org/doi/10.1145/3786484.3786502
 - Display the results (Jacob)
 2. Experiment with the parameters
 - Jacob: What if we try to introduce the idea of natural disasters? They could happen at random or controlled intervals based on our study angle. Could they be used to anticipate outcomes? What if governments have a plan to rebalance things after the disaster happens?
-- 
-- 
+- Spencer: What happens when we change the starting parameters?
 3. Stretch goal: making a replayable environment
 
 ## Running the simulation (C++)
@@ -26,14 +25,40 @@ g++ -std=c++17 -O2 -o water_sim src/simulation.cpp
 ```
 Custom sweep example: `./water_sim --name cv30 --scenario 2 --set Cv=30 --sweep B --values 0,20,40`
 
+**First disaster experiment (flood):**
+```
+./water_sim --name flood --scenario 1 --duration 0.4 --samples 101 --init 0.5,0.5,0.5 --event flood@0:0.03:1 --recovery-duration 0.15 --event-intensity-values 0,0.5,1,1.5,2
+python src/Visualizer.py output/flood.json --time
+```
+The event starts at simulation time `0`, lasts `0.03`, and has intensity 1.
+The intensity sweep repeats that schedule at each listed intensity. Use `--help`
+for `--flood-delta P=V` overrides. The provisional intensity-1 flood deltas are
+`Cm=10`, `Dm=60`, `Cs=110`, `Cv=40`, and a recovery-only `B=20`; these are
+exploratory values, not calibrated data. During the flood, `Cm`, `Dm`, `Cs`, and
+`Cv` are shifted immediately. `Cm`, `Cs`, and `Cv` return linearly to baseline
+during recovery; the increased `Dm` remains as the government's supervision
+incentive. The villager bonus `B` ramps up through recovery and stays elevated.
+The event and recovery windows are shaded blue and orange in JSON time plots.
+Intensity is a finite, non-negative multiplier: values above 1 scale the payoff
+deltas above the current intensity-1 reference (for example, intensity 2 doubles
+them). Those values are exploratory extrapolations, not calibrated flood severities.
+
+This first increment supports one scheduled flood at a time. Random timing,
+overlapping/repeated events, and the other disaster profiles are not implemented
+yet. Event duration and recovery are measured in simulation-time units; the
+model does not currently map those units to days. Keep `--duration` long enough
+to observe the recovery period.
+
 **Output format** (for plotting):
 - `<name>.csv`: one row per time step, columns `run,parameter,value,t,x,y,z`.
   Load with `pd.read_csv(...)` and group by `run` to get each trajectory.
   `parameter`/`value` say which swept value a run used (`none` for the many-starting-point runs of Figs. 1-2, which start on an evenly spaced 5x5x5 grid by default).
 - `<name>.json`: the same data plus metadata (`description`, `type`, `duration`, `samples`,
   `baseParameters`, and per run `parameters`, `initialState`, `finalState`, `history`).
+  Flood experiments additionally include the applied event profile, seed, and per-run event timing/intensity.
 
 **Plotting:**
+Install the plotting dependencies once with `python -m pip install matplotlib numpy`.
 ```
 python src/Visualizer.py output/fig1.json            # 3-D phase portrait
 python src/Visualizer.py output/fig1.json --rotate   # spinning 3-D view
