@@ -46,4 +46,31 @@ per-player numbers are printed to the terminal. Runs still moving when the simul
 that never move, are left out of the average and counted in red. If many runs are still moving,
 rerun `water_sim` with a longer `--duration`.
 
+## Parameter exploration (C++)
+```
+g++ -std=c++17 -O2 -o water_explore src/explore.cpp
+./water_explore                    # both experiments on Scenario 2
+./water_explore boundaries --scenario 1 --params Cm,B --range B=0:100
+./water_explore optimize --vary B,Ds,Cm --max-tries 5 --target 1,1,1
+./water_explore --help
+```
+- **boundaries**: varies one parameter at a time from the base scenario, scans its range, and uses
+  bisection to find the exact values where the end state changes. Each configuration is run from a
+  3x3x3 grid of starting states, so if different starts end in different places the end state shows
+  as e.g. `(0,1,1)|(1,1,1)`. Output: `boundaries.json`, `boundaries.csv` (one row per boundary),
+  `boundaries_scan.csv` (end state at every scanned value).
+- **optimize**: searches for the parameters giving the shortest mean time until all three
+  probabilities settle (within `--tol` of their end values, averaged over the starting grid), while
+  still reaching `--target`. It respects the paper's assumptions (non-negative values except Cm;
+  Rm > Cm, Rs > Cs, B > Cv) unless `--no-paper-constraints` is given. A parameter that keeps
+  improving in the same direction for `--max-tries` moves in a row is frozen and reported as
+  "still improving toward ±infinity". Output: `optimization.json` (summary + every evaluation),
+  `optimization.csv` (one row per evaluation).
+- **map**: end state on a 2-D grid of two parameters, e.g.
+  `./water_explore map --scenario 1 --set Cv=60 --map-x Cs=0:300 --map-y Ds=0:300`.
+  Output: `map_P_Q.csv` (one row per cell) for plotting phase diagrams.
+
+End states are written `(x,y,z)`: `1`/`0` = first/second strategy, `m` = stays mixed, `c` = cycles
+forever, and `A|B` = depends on the starting state. See [TIPPING_POINTS.md](TIPPING_POINTS.md) for results.
+
 `x` = P(government strict supervision), `y` = P(enterprise compliant discharge), `z` = P(villagers full participation).

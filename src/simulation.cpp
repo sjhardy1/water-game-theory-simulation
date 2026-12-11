@@ -438,6 +438,12 @@ public:
     }
 };
 
+// Everything below is only the command-line program. Other programs (e.g.
+// explore.cpp) can reuse the classes above with:
+//   #define WATER_SIM_NO_MAIN
+//   #include "simulation.cpp"
+#ifndef WATER_SIM_NO_MAIN
+
 // ---------------------------------------------------------------------------
 // Self-check against the worked example in "Table 2. Formulas and what to plug in"
 // ---------------------------------------------------------------------------
@@ -592,3 +598,5 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
+
+#endif  // WATER_SIM_NO_MAIN
