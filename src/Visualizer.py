@@ -46,6 +46,7 @@ def new_3d_axes():
 # Each run contains a "history" list of objects with keys "t", "x", "y", and "z".
 def from_json(file, rotate=True, mode="3d", tol=0.01):
     data = []
+    events = []
     parameter_found = None
     with open(file, 'r') as f:
         json_data = json.load(f)
@@ -59,9 +60,10 @@ def from_json(file, rotate=True, mode="3d", tol=0.01):
         t = [point['t'] for point in run_data]
         parameter_value = run.get('parameterValue', None)
         data.append([x, y, z, parameter_value, t])
+        events.append(run.get('event'))
 
     print(f"Loaded {len(data)} runs from JSON.")
-    decide_graph_type(parameter_found, data, rotate, mode, tol)
+    decide_graph_type(parameter_found, data, rotate, mode, tol, events)
 
 
 # CSV columns: run,parameter,value,t,x,y,z
@@ -99,12 +101,12 @@ def from_csv(file, rotate=True, mode="3d", tol=0.01):
     decide_graph_type(parameter_found, data, rotate, mode, tol)
 
 
-def decide_graph_type(parameter_found, data, rotate=True, mode="3d", tol=0.01):
+def decide_graph_type(parameter_found, data, rotate=True, mode="3d", tol=0.01, events=None):
     if parameter_found == "none":
         parameter_found = None
     if mode == "time":
         print("Plotting probabilities over time.")
-        plot_probabilities(data, parameter_name=parameter_found, tol=tol)
+        plot_probabilities(data, parameter_name=parameter_found, tol=tol, events=events)
         return
     new_3d_axes()
     if parameter_found is not None:
@@ -180,15 +182,35 @@ def settle_time(t, values, tol=0.01):
 # Plots x, y and z against time as three stacked 2-D graphs (the UML's
 # plotProbabilities). Each graph has a dashed line at the average settle time
 # over all runs; for small sweeps each run's own settle time is also marked.
-def plot_probabilities(list_of_runs, parameter_name=None, tol=0.01):
+def plot_probabilities(list_of_runs, parameter_name=None, tol=0.01, events=None):
     time_fig, axes = plt.subplots(3, 1, sharex=True, figsize=(9, 9))
     is_sweep = parameter_name is not None
     mark_each_run = len(list_of_runs) <= 10
+    unique_events = {}
+    for event in events or []:
+        if not event or event.get('type') != 'flood':
+            continue
+        key = (event['start'], event['eventEnd'], event['recoveryEnd'])
+        unique_events[key] = event
 
     system_settle = [0.0] * len(list_of_runs)   # per run: time until all three settled
     print(f"\nTime to reach asymptote (within {tol} of final value):")
 
     for i, (key, a) in enumerate(zip(['x', 'y', 'z'], axes)):
+        if list_of_runs:
+            t_start, t_end = list_of_runs[0][4][0], list_of_runs[0][4][-1]
+            for event in unique_events.values():
+                start = max(t_start, event['start'])
+                event_end = min(t_end, event['eventEnd'])
+                recovery_end = min(t_end, event['recoveryEnd'])
+                if event_end > start:
+                    a.axvspan(start, event_end, color='tab:blue', alpha=0.12,
+                              label='flood shock' if i == 0 else '_nolegend_')
+                recovery_start = max(t_start, event['eventEnd'])
+                if recovery_end > recovery_start:
+                    a.axvspan(recovery_start, recovery_end, color='tab:orange', alpha=0.12,
+                              label='flood recovery' if i == 0 else '_nolegend_')
+
         settle_times = []
         stationary = 0   # runs that start on their asymptote and never move
         for r, run in enumerate(list_of_runs):
@@ -238,6 +260,8 @@ def plot_probabilities(list_of_runs, parameter_name=None, tol=0.01):
 
     settled = [s for s in system_settle if s is not None]
     title = "Strategy probabilities over time"
+    if unique_events:
+        title += "\nFlood shock (blue), recovery (orange)"
     if settled:
         overall = float(np.mean(settled))
         title += f"\nAverage time until all three settle: {overall:.3g} ({len(settled)}/{len(list_of_runs)} runs)"
