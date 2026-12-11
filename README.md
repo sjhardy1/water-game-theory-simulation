@@ -33,4 +33,17 @@ Custom sweep example: `./water_sim --name cv30 --scenario 2 --set Cv=30 --sweep 
 - `<name>.json`: the same data plus metadata (`description`, `type`, `duration`, `samples`,
   `baseParameters`, and per run `parameters`, `initialState`, `finalState`, `history`).
 
+**Plotting:**
+```
+python src/Visualizer.py output/fig1.json            # 3-D phase portrait
+python src/Visualizer.py output/fig1.json --rotate   # spinning 3-D view
+python src/Visualizer.py output/fig4.csv --time      # x, y, z vs time + average settle time
+```
+`--time` draws three 2-D graphs (x, y and z against time). A dashed line on each marks the average
+time runs take to reach their asymptote: the moment after which a run stays within `--tol`
+(default 0.01) of its final value. The overall average for all three is in the title, and the
+per-player numbers are printed to the terminal. Runs still moving when the simulation ends, and runs
+that never move, are left out of the average and counted in red. If many runs are still moving,
+rerun `water_sim` with a longer `--duration`.
+
 `x` = P(government strict supervision), `y` = P(enterprise compliant discharge), `z` = P(villagers full participation).
